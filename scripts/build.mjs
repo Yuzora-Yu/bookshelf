@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildActivity, isPublicBook } from "./activity.mjs";
+import { featuredOpening } from "./featured-opening.mjs";
 import {
   bookArtwork,
   escape as e,
@@ -191,21 +192,51 @@ async function write(name, text) {
   await fs.mkdir(path.dirname(f), { recursive: true });
   await fs.writeFile(f, text, "utf8");
 }
-const featured = books.find((b) => b.featured) || books[0];
 const allGenres = [...new Set(books.flatMap((b) => b.genres))];
-const renderFeaturedBook = (featured, source = "client") =>
-  `<section class="hero wrap" id="featured-book" data-featured-source="${source}" data-book="${featured.id}" aria-labelledby="featured-title"><div class="hero-copy"><p class="eyebrow">FEATURED BOOK</p><div class="hero-book-meta"><span data-featured="label">${e(featured.featureLabel || "小説")}</span><i></i><span data-featured="number">VOL. ${e(featured.number || "01")}</span></div><h2 id="featured-title" data-featured="title">${e(featured.title)}</h2><p class="hero-description" data-featured="description">${e(featured.description)}</p><div class="hero-actions"><a class="button button-dark" data-featured="read" href="${readUrl(featured)}">物語を読む <span aria-hidden="true">→</span></a><a class="text-link" data-featured="detail" href="${bookUrl(featured)}">作品について</a></div><p class="micro-meta" data-featured="meta">${status(featured)} ／ ${contentsLabel(featured)} ／ 約${(featured.charCount / 10000).toFixed(1)}万字</p></div><a class="hero-art" data-featured="art" data-artwork="${featured.featuredBanner ? "banner" : "cover"}" href="${bookUrl(featured)}" aria-label="${e(featured.title)}の作品紹介"><span class="vertical-note" data-featured="note">${e(featured.featureNote || "作品紹介・目次")}</span><div class="book-object"><img data-featured="cover" src="${asset(featured, featured.featuredBanner || featured.cover)}" width="${featured.featuredBanner ? 1200 : 480}" height="${featured.featuredBanner ? 630 : 680}" alt="${e(featured.title)}の${featured.featuredBanner ? "紹介イラスト" : "表紙"}" fetchpriority="high"></div><div class="art-caption"><span>BOOKS</span><span data-featured="number">VOL. ${e(featured.number || "01")}</span></div></a></section>`;
-const featuredBooks = books.map((book) => ({
-    id: book.id, title: book.title, description: book.description, publishedAt: book.publishedAt,
-    label: book.featureLabel || "小説", number: `VOL. ${book.number || "01"}`,
-    note: book.featureNote || "作品紹介・目次", cover: asset(book, book.cover),
-    banner: book.featuredBanner ? asset(book, book.featuredBanner) : null,
-    read: readUrl(book), detail: bookUrl(book),
-    meta: `${status(book)} ／ ${book.contentsLabel || `全${book.chapters.length}章`} ／ 約${(book.charCount / 10000).toFixed(1)}万字`,
-  }));
-await fs.writeFile(path.join(root, "worker/generated/featured-books.json"), JSON.stringify(books.map((book) => ({
+const pad = (n) => String(n).padStart(2, "0");
+// The shelf lists new releases first. Page through the same editions in reading order.
+const featuredBooks = books.slice().reverse().map((book, index) => ({
+  id: book.id, title: book.title, description: book.description, publishedAt: book.publishedAt,
+  label: book.featureLabel || book.genres[0] || "小説",
+  position: pad(index + 1), tone: ((Number(book.number) || index + 1) - 1) % 4,
+  ...featuredOpening(book.chapters[0]),
+  cover: asset(book, book.cover),
+  banner: book.featuredBanner ? asset(book, book.featuredBanner) : null,
+  read: readUrl(book), detail: bookUrl(book),
+  meta: `${status(book)} ／ ${book.contentsLabel || `全${book.chapters.length}章`} ／ 約${(book.charCount / 10000).toFixed(1)}万字`,
+}));
+function renderFeaturedBook(book, source = "client") {
+  const arrow = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M14 5 7 12l7 7"/></svg>';
+  return `<section class="hero wrap" id="featured-book" data-featured-source="${source}" data-book="${e(book.id)}" data-tone="${book.tone}" aria-labelledby="featured-title">
+  <div class="spread-copy">
+    <div class="spread-heading">
+      <p class="spread-label"><svg aria-hidden="true" viewBox="0 0 16 19"><path d="M2 1h12v17l-6-4-6 4Z" fill="currentColor"/></svg><span>書き出しから</span><span data-featured="label">${e(book.label)}</span></p>
+      <div class="spread-controls" role="group" aria-label="作品を切り替える" hidden>
+        <button type="button" data-step="-1" aria-label="前の作品">${arrow}</button>
+        <span><b data-featured="position">${book.position}</b> / ${pad(featuredBooks.length)}</span>
+        <button type="button" data-step="1" aria-label="次の作品">${arrow}</button>
+      </div>
+    </div>
+    <h2 id="featured-title" data-featured="title" aria-live="polite" aria-atomic="true">${e(book.title)}</h2>
+    <p class="spread-meta" data-featured="meta">${e(book.meta)}</p>
+    <p class="spread-blurb" data-featured="description">${e(book.description)}</p>
+    <div class="spread-links">
+      <a data-featured="read" href="${e(book.read)}">物語を読む <span aria-hidden="true">→</span></a>
+      <a data-featured="detail" href="${e(book.detail)}">作品について</a>
+    </div>
+  </div>
+  <div class="spread-leaf">
+    <a class="spread-plate" data-featured="art" data-artwork="${book.banner ? "banner" : "cover"}" href="${e(book.detail)}" aria-label="${e(book.title)}の作品紹介"><img data-featured="cover" src="${e(book.banner || book.cover)}" width="${book.banner ? 1200 : 480}" height="${book.banner ? 630 : 680}" alt="${e(book.title)}の${book.banner ? "紹介イラスト" : "表紙"}" fetchpriority="high"></a>
+    <figure class="spread-excerpt"><blockquote data-featured="opening">${e(book.opening)}</blockquote><figcaption data-featured="credit">${e(book.credit)}</figcaption></figure>
+    <span class="spread-page" aria-hidden="true">1</span>
+  </div>
+</section>`;
+}
+await fs.writeFile(path.join(root, "worker/generated/featured-books.json"), JSON.stringify(featuredBooks.map((book) => ({
   id: book.id, publishedAt: book.publishedAt, html: renderFeaturedBook(book, "server"),
 }))) + "\n");
+const defaultId = books.find((book) => book.featured)?.id;
+const featured = featuredBooks.find((book) => book.id === defaultId) || featuredBooks.at(-1);
 const hero = featured
   ? `${renderFeaturedBook(featured)}<script type="application/json" id="featured-books-data">${JSON.stringify(featuredBooks).replaceAll("<", "\\u003c")}</script>`
   : "";

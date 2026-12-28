@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { isPublicBook } from "../scripts/activity.mjs";
 import {
   loadBooks,
   loadArchivedBooks,
@@ -18,8 +19,27 @@ import {
   searchable,
 } from "../public/assets/storage.js";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+async function publicBooks() {
+  const today = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",
+  }).format(new Date());
+  return (await loadBooks(root)).filter((book) => isPublicBook(book, today));
+}
+test("the shelf and current catalog list every public book once, newest first", async () => {
+  const books = await publicBooks();
+  const expected = books.toSorted((a, b) => b.publishedAt.localeCompare(a.publishedAt)
+    || (Number(b.number) || 0) - (Number(a.number) || 0) || a.id.localeCompare(b.id));
+  const home = await fs.readFile(path.join(root, "dist/index.html"), "utf8");
+  const cards = [...home.matchAll(/<article class="book-card" data-book="([^"]+)"/g)];
+  assert.deepEqual(cards.map((match) => match[1]), expected.map((book) => book.id));
+  const catalog = JSON.parse(await fs.readFile(path.join(root, "dist/assets/catalog.json"), "utf8"));
+  const current = catalog.filter(({ id, href }) => href.endsWith(`/books/${id}/`));
+  assert.deepEqual(current.map(({ id, edition }) => [id, edition]),
+    expected.map(({ id, edition }) => [id, edition || ""]));
+  assert.equal(catalog.length, books.length + (await loadArchivedBooks(root)).length);
+});
 test("portal navigation keeps the same category order on library, detail, reader and 404", async () => {
-  const book = (await loadBooks(root))[0];
+  const book = (await publicBooks())[0];
   const pages = ["index.html", "404.html", `books/${book.id}/index.html`,
     `books/${book.id}/read/${book.edition ? `${book.edition}/` : ""}01.html`];
   const expected = ["GAMES", "TOOLS", "BOOKS", "OTHERS", "ABOUT"];
@@ -44,7 +64,7 @@ test("the supplied trial notice appears in the home banner above the BOOKS title
   assert.ok(home.indexOf(notice) < home.indexOf('<h1 class="yu-section-title">BOOKS</h1>'));
   assert.ok(home.indexOf(notice) < home.indexOf('aria-label="BOOKS内のナビゲーション"'));
   assert.ok(home.indexOf(notice) < home.indexOf('id="featured-book"'));
-  const book = (await loadBooks(root))[0];
+  const book = (await publicBooks())[0];
   for (const file of ["404.html", `books/${book.id}/index.html`, `books/${book.id}/read/${book.edition ? book.edition + "/" : ""}01.html`]) {
     const html = await fs.readFile(path.join(root, "dist", file), "utf8");
     assert.ok(!html.includes(notice), file);
@@ -199,7 +219,9 @@ test("vol.004 keeps all thirty chapters and introduces its inn before using its 
   assert.equal(book.status, "completed");
   assert.equal(book.chapters.length, 30);
   assert.ok(book.charCount > 20000);
-  assert.equal(books[0].id, book.id);
+  // Later volumes may precede vol.004, but the original volumes must retain their order.
+  const originalIds = new Set((await loadBooks(root, "content/editions")).map((b) => b.id));
+  assert.equal(books.find((b) => originalIds.has(b.id))?.id, book.id);
   assert.equal(books.filter((b) => b.featured).length, 1);
   assert.ok(book.featured);
   assert.match(book.chapters[0].title, /^序章/);
@@ -311,12 +333,12 @@ test("every generated internal page, asset and fragment resolves", async () => {
 // Hashes normalize line endings only; editing any archived prose must fail.
 test("all four originals remain intact and each edition has independent URLs and progress", async () => {
   const originals = await loadBooks(root, "content/editions");
-  const current = await loadBooks(root);
+  const current = await publicBooks();
   const expected = JSON.parse(await fs.readFile(path.join(root, "docs/archived-manuscripts.json"), "utf8"));
   assert.equal(originals.length, 4);
-  assert.equal(current.length, 4);
+  for (const original of originals)
+    assert.ok(current.some((book) => book.id === original.id), original.id);
   const catalog = JSON.parse(await fs.readFile(path.join(root, "dist/assets/catalog.json"), "utf8"));
-  assert.equal(catalog.length, 31);
   const counts = { "001": [30, 80684], "002": [25, 47840], "003": [22, 31491], "004": [23, 35910] };
   for (const book of originals) {
     assert.deepEqual([book.chapters.length, book.charCount], counts[book.number.padStart(3, "0")]);
